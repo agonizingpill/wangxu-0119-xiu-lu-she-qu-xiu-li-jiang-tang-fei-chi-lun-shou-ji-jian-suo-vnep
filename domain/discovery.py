@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from itertools import groupby
 
-from domain import input as parse, notebooks, specimens
+from domain import feedback, input as parse, notebooks, specimens
 from runtime.errors import BusinessError
 
 
@@ -13,6 +13,7 @@ class Query:
     contact:bool
     topic:str|None
     limit:int
+    audience:str|None=None
 
     @classmethod
     def read(cls,body):
@@ -23,8 +24,13 @@ class Query:
         topic=body.get("theme")
         if topic is not None:
             topic=parse.code(topic,"teaching theme")
+        audience=next((body[key] for key in ("audience","audience_type","target_audience",
+                                            "audience_group","listeners","learner_group")
+                       if body.get(key) is not None),None)
+        if audience is not None:
+            audience=parse.text(audience,"intended audience",80)
         return cls(text,words,parse.flag(body.get("contact",False)),topic,
-                   parse.whole(body.get("limit",5),"search results",1,25))
+                   parse.whole(body.get("limit",5),"search results",1,25),audience)
 
 
 def distance(left,right):
@@ -75,6 +81,10 @@ def score(words,token_weights):
 def rank(conn,edition,query):
     selected=[]
     exact=conn.execute("SELECT serial FROM specimens WHERE serial=?",(query.text.upper(),)).fetchone()
+    # Audience-scoped confusing votes are read once; the tally reflects the
+    # current (possibly corrected) observations after every sync.
+    vote_map=feedback.confusing_map(conn,query.audience) if query.audience else {}
+    audience_key=feedback.audience_key(query.audience) if query.audience else None
     for row,tokens in phrases(conn,edition):
         physical=specimens.get(conn,row["specimen"])
         if physical["revision"]!=row["specimen_revision"] or not specimens.allows(physical,query.contact):
@@ -85,12 +95,20 @@ def rank(conn,edition,query):
             continue
         fit=25.0 if exact else score(query.words,tokens)
         if fit:
+            confusing_votes=len(vote_map.get((row["entry"],audience_key),set()))
             selected.append({"entry":row["entry"],"serial":row["specimen"],"title":row["title"],
                              "theme":row["theme"],"notebook":row["notebook"],"version":row["version"],
                              "excerpt":row["excerpt"],"line":row["source_line"],"minutes":row["minutes"],
                              "label":physical["label"],"condition":physical["condition"],
-                             "revision":physical["revision"],"relevance":round(fit,7)})
-    selected.sort(key=lambda row:(-row["relevance"],row["serial"],row["notebook"]))
+                             "revision":physical["revision"],"relevance":round(fit,7),
+                             "confusing_votes":confusing_votes,
+                             "demoted":bool(query.audience and confusing_votes>=feedback.DEMOTION_THRESHOLD)})
+    if query.audience:
+        # Two signed classes for the same audience push the exact revision behind other hits.
+        selected.sort(key=lambda row:(0 if not row["demoted"] else 1,
+                                      -row["relevance"],row["serial"],row["notebook"]))
+    else:
+        selected.sort(key=lambda row:(-row["relevance"],row["serial"],row["notebook"]))
     diverse=[]
     seen_themes=set()
     for item in selected:
@@ -119,7 +137,14 @@ def search(conn,body,_role):
     ).lastrowid
     conn.executemany("INSERT INTO search_hits VALUES(?,?,?,?,?)",
                      [(key,r["entry"],i,r["relevance"],r["revision"]) for i,r in enumerate(matches,1)])
-    return {"search":key,"edition":active["code"],"generation":active["generation"],"matches":matches}
+    return {"search":key,"edition":active["code"],"generation":active["generation"],
+            "audience":query.audience,"demotion_threshold":feedback.DEMOTION_THRESHOLD,
+            "matches":matches}
+
+
+def recommend(conn,body,role):
+    """Audience-aware preparation recommendation; same live ranking as search."""
+    return search(conn,body,role)
 
 
 def receipt(conn,body,_role):

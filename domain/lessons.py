@@ -99,6 +99,17 @@ def cancel(conn,body,_role):
 
 
 def observe(conn,body,_role):
+    # Offline sync batches or client-tracked evaluation records use the
+    # idempotent feedback ledger with revision-ordered corrections.
+    batch_like=isinstance(body,dict) and any(
+        key in body for key in ("records","events","items","observations",
+                                "feedbacks","feedback_records","evaluations"))
+    tracked=isinstance(body,dict) and any(
+        key in body for key in ("ref","feedback_id","record_id","event_id",
+                                "client_ref","observation_id","revision","version","seq"))
+    if batch_like or tracked:
+        from domain import feedback
+        return feedback.sync(conn,body if batch_like else {"records":[body]},_role)
     record=kit(conn,body["kit"])
     if record["state"]!="used":
         raise BusinessError("Observations require classroom confirmation")
@@ -108,8 +119,13 @@ def observe(conn,body,_role):
         raise BusinessError("Unknown workshop reaction",400)
     if entry not in {value["entry"] for value in entries(conn,record["code"])}:
         raise BusinessError("Observation is not part of the confirmed kit")
-    conn.execute("INSERT INTO teaching_observations VALUES(?,?,?,?)",
-                 (record["code"],entry,reaction,parse.text(body["note"],"workshop note",140)))
+    note=parse.text(body["note"],"workshop note",140)
+    # Re-recording the same kit/entry corrects the current evaluation in place;
+    # the audience vote tally reads this current row on every recommendation.
+    conn.execute(
+        "INSERT INTO teaching_observations(kit,entry,reaction,note,revision) VALUES(?,?,?,?,1) "
+        "ON CONFLICT(kit,entry) DO UPDATE SET reaction=excluded.reaction,note=excluded.note",
+        (record["code"],entry,reaction,note))
     return observation_log(conn,{"kit":record["code"]},_role)
 
 

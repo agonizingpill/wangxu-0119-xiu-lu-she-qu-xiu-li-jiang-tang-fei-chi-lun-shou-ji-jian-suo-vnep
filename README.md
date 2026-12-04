@@ -12,7 +12,9 @@
     python3 -m app call search --role viewer --body '{"query":"hobbnig watermill","contact":true}'
     python3 -m app call edition-report --role operator --body '{"edition":"ED-FIRST"}'
 
-demo 在临时数据库演示字母换位、实物隔离后的课堂签认拒绝和替代展示。SQLite WAL 保留正常运行的展签、手记、搜索及课堂状态。索引流程见 [检索发布](docs/edition.md)，日常器材操作见 [课堂实物](docs/lesson.md)。
+demo 在临时数据库演示字母换位、实物隔离后的课堂签认拒绝和替代展示。SQLite WAL 保留正常运行的展签、手记、搜索及课堂状态。索引流程见 [检索发布](docs/edition.md)，日常器材操作见 [课堂实物](docs/lesson.md)，听众没听懂投票、离线同步与更正规则见 [听众反馈](docs/feedback.md)。
+
+听众备课时可在检索中带 `audience`：同一版手记在同类听众的两堂已签认课上被记为 confusing 后会排到其他命中之后，每堂课一票且只按手记版本累计。离线课评用 `feedback-sync` 补回原课堂，记录带稳定 `ref` 与单调 `revision`：重试不重复计票，迟到旧记录不能覆盖已更正的课评，下一次 `search` 即用更正后的票数。按标本号精确查找与 `edition-grade` 发版测评保持不变。
 
 ## Docker
 
